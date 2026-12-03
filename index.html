@@ -1580,6 +1580,19 @@ function extraerPulsoYDuracion(sesion){
   return { pulso, duracionMin, campoPulso, campoDuracion };
 }
 
+// Fuerza sin pulso: MET según el esfuerzo que anota Fuerza (rpeSesion, sRPE de Foster), Compendio de Actividades Físicas
+// (entrenamiento con pesas: 3,5 liviano/moderado, 5 moderado-intenso, 6 intenso). kcal/min = MET × 3,5 × kg / 200 (ACSM).
+// Sin RPE se toma 5 (moderado). Es una estimación: con pulso se usa Keytel, como antes.
+function metFuerzaPorRpe(rpe){
+  rpe = Number(rpe);
+  if(!(rpe > 0)) return 5;
+  return rpe <= 4 ? 3.5 : (rpe <= 6 ? 5 : 6);
+}
+function calcularKcalFuerzaSinPulso(sesion, duracionMin, peso){
+  if(!duracionMin || !peso) return null;
+  return Math.round(metFuerzaPorRpe(sesion.rpeSesion) * 3.5 * peso / 200 * duracionMin);
+}
+
 function calcularKcalKeytel(pulso, duracionMin, peso, edad, sexo){
   if(!pulso || !duracionMin || !peso || !edad || !sexo) return null;
   const base = sexo === 'F'
@@ -1628,6 +1641,7 @@ function calcularGastoHoyDetallado(){
   const porDeporte = {};
   const avisos = {};
   const idsYaContados = new Set();
+  const estimadasPorRpe = new Set();   // deportes con kcal estimadas sin pulso (MET por RPE)
 
   const regHoy = Array.isArray(registroCompartido) ? registroCompartido.filter(r => r.fecha === hoy) : [];
 
@@ -1654,6 +1668,10 @@ function calcularGastoHoyDetallado(){
         kcal = Math.round(kcalApp);              // la propia app (ej. Fuerza, Correr) ya la calculó
       }else{
         kcal = calcularKcalKeytel(pulso, duracionMin, perfil.pesoKg, perfil.edad, perfil.sexo);
+        if(!kcal && deporte === 'fuerza' && !pulso){   // Fuerza sin banda: por la duración y el RPE de la sesión
+          kcal = calcularKcalFuerzaSinPulso(s, duracionMin, perfil.pesoKg);
+          if(kcal) estimadasPorRpe.add(deporte);
+        }
       }
 
       if(kcal){
@@ -1661,7 +1679,7 @@ function calcularGastoHoyDetallado(){
         if(s.id) idsYaContados.add(s.id);
       }else{
         const faltan = [];
-        if(!pulso) faltan.push('pulso');
+        if(!pulso && deporte !== 'fuerza') faltan.push('pulso');
         if(!duracionMin) faltan.push('duración');
         if(!perfil.pesoKg) faltan.push('peso');
         if(!perfil.edad) faltan.push('edad');
@@ -1680,7 +1698,7 @@ function calcularGastoHoyDetallado(){
     }
   });
 
-  return { porDeporte, avisos };
+  return { porDeporte, avisos, estimadasPorRpe };
 }
 
 function calcularGastoHoyPorDeporte(){
@@ -1808,7 +1826,7 @@ function renderizarTodo(){
   const gastoDet = calcularGastoHoyDetallado();
   const ICONOS_DEPORTE = { correr:'🏃', bici:'🚴', kayak:'🚣', fuerza:'🏋️' };
   const partesDesglose = Object.keys(gastoDet.porDeporte)
-    .map(d => `${ICONOS_DEPORTE[d] || ''} ${d}: ${gastoDet.porDeporte[d]}kcal`);
+    .map(d => `${ICONOS_DEPORTE[d] || ''} ${d}: ${gastoDet.porDeporte[d]}kcal` + (gastoDet.estimadasPorRpe && gastoDet.estimadasPorRpe.has(d) ? ' (est. por RPE, sin pulso)' : ''));
   Object.keys(gastoDet.avisos)
     .forEach(d => partesDesglose.push(`⚠ ${ICONOS_DEPORTE[d] || ''} ${d}: sin kcal (` + (gastoDet.avisos[d][0] === '__noEncontrada'
       ? 'está en el registro de entrenamientos, pero no encontré la sesión con su pulso y duración'
