@@ -1648,8 +1648,10 @@ function calcularGastoHoyDetallado(){
 
       const { pulso, duracionMin } = extraerPulsoYDuracion(s);
       let kcal = null;
-      if(typeof s.calorias === 'number' && s.calorias > 0){
-        kcal = Math.round(s.calorias);           // la propia app (ej. Fuerza) ya la calculó
+      const kcalApp = (typeof s.calorias === 'number' && s.calorias > 0) ? s.calorias
+        : ((typeof s.caloriasEst === 'number' && s.caloriasEst > 0) ? s.caloriasEst : null);   // Correr las guarda como caloriasEst
+      if(kcalApp){
+        kcal = Math.round(kcalApp);              // la propia app (ej. Fuerza, Correr) ya la calculó
       }else{
         kcal = calcularKcalKeytel(pulso, duracionMin, perfil.pesoKg, perfil.edad, perfil.sexo);
       }
@@ -1674,7 +1676,7 @@ function calcularGastoHoyDetallado(){
   regHoy.forEach(r => {
     const d = r.deporte || 'otro';
     if(!(d in porDeporte) && !(d in avisos)){
-      avisos[d] = ['no encontré su pulso/duración en las sesiones de ' + d];
+      avisos[d] = ['__noEncontrada'];
     }
   });
 
@@ -1808,7 +1810,9 @@ function renderizarTodo(){
   const partesDesglose = Object.keys(gastoDet.porDeporte)
     .map(d => `${ICONOS_DEPORTE[d] || ''} ${d}: ${gastoDet.porDeporte[d]}kcal`);
   Object.keys(gastoDet.avisos)
-    .forEach(d => partesDesglose.push(`⚠ ${ICONOS_DEPORTE[d] || ''} ${d}: sin kcal (falta ${gastoDet.avisos[d].join(', ')})`));
+    .forEach(d => partesDesglose.push(`⚠ ${ICONOS_DEPORTE[d] || ''} ${d}: sin kcal (` + (gastoDet.avisos[d][0] === '__noEncontrada'
+      ? 'está en el registro de entrenamientos, pero no encontré la sesión con su pulso y duración'
+      : 'falta ' + gastoDet.avisos[d].join(', ')) + ')'));
   const desglose = partesDesglose.join(' · ');
   document.getElementById('detalleGastoPorDeporte').textContent = desglose;
   document.getElementById('inputPasosHoy').value = pasosHoy || '';
