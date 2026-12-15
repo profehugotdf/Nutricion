@@ -4,7 +4,7 @@
 // Lo que SIGUE necesitando internet siempre: buscar en USDA, Open Food Facts,
 // y la estimación por foto/texto con Claude — son APIs externas, no se cachean.
 
-const CACHE_NAME = 'nutricion-cache-v1'; // subir el número cuando cambie qué se cachea
+const CACHE_NAME = 'nutricion-cache-v2'; // subir el número cuando cambie qué se cachea
 
 const ARCHIVOS_APP = [
   './',
@@ -36,6 +36,16 @@ self.addEventListener('fetch', (evento) => {
   if (url.origin !== self.location.origin) return;
   if (evento.request.method !== 'GET') return;
 
+  // La página (index.html): primero la red, así una versión nueva se ve al abrir la app la PRIMERA vez
+  // (Hugo, 15-dic: escaneó después de un cambio y seguía viendo la versión vieja guardada).
+  // Si en 3 s no hay respuesta (sin señal, modo avión), se usa la copia guardada.
+  const esPagina = evento.request.mode === 'navigate' || url.pathname.endsWith('/') || url.pathname.endsWith('.html');
+  if (esPagina) {
+    evento.respondWith(paginaRedPrimero(evento.request));
+    return;
+  }
+
+  // Tablas de alimentos y demás: primero lo guardado (son pesadas y casi no cambian), se refrescan en segundo plano.
   evento.respondWith(
     caches.match(evento.request).then((cacheado) => {
       const actualizarDesdeRed = fetch(evento.request).then((resp) => {
@@ -45,11 +55,27 @@ self.addEventListener('fetch', (evento) => {
         }
         return resp;
       }).catch(() => null);
-
-      // Si hay copia en caché, servirla al toque (instantáneo, sirve sin internet);
-      // la red se consulta igual en paralelo para refrescar el caché de cara a la próxima.
-      // Sin caché (primera visita), esperar la red.
       return cacheado || actualizarDesdeRed;
     })
   );
 });
+
+async function paginaRedPrimero(request) {
+  const cache = await caches.open(CACHE_NAME);
+  const desdeRed = fetch(request, { cache: 'no-cache' }).then((resp) => {
+    if (resp && resp.ok) cache.put(request, resp.clone());
+    return resp;
+  });
+  desdeRed.catch(() => {}); // si gana el tope, que el error tardío no quede suelto
+  const conTope = Promise.race([
+    desdeRed,
+    new Promise((_, rechazar) => setTimeout(() => rechazar(new Error('sin respuesta en 3 s')), 3000))
+  ]);
+  try {
+    return await conTope;
+  } catch (e) {
+    const guardada = (await cache.match(request)) || (await cache.match('./'));
+    if (guardada) return guardada;
+    return desdeRed; // primera visita sin nada guardado: esperar a la red lo que tarde
+  }
+}

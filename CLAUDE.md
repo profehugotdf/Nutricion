@@ -11,7 +11,7 @@ Registro de comidas, calorías y calidad nutricional, conectado con el gasto de 
 - Cada ítem del registro guarda `nutrientes: [{nombre, valor, unidad}]` con los **nombres de USDA** (en inglés). Los totales del día y el % de valores diarios salen de `TABLA_VALORES_DIARIOS` por coincidencia de nombre (`matchValorDiario`): lo que se agregue tiene que usar esos nombres.
 - Estimación con IA (foto y descripción): `promptNutrientesIA`, `normalizarIA`, `htmlNutrientesIA`, `nutrientesDesdeIA`; la lista de nutrientes pedidos está en `NUTRI_IA` (clave, nombre USDA, unidad, etiqueta). Se guardan como "<nombre USDA> (estimado por foto|descripción)".
 - Código de barras: usa todo lo que trae Open Food Facts (`nutrientesDesdeOFF`, tabla `OFF_A_NUTRI`; OFF guarda todo en g/100 g) y lo que falta lo estima Claude por 100 g (`completarProductoConIA`, automático si hay API key). Lo de la etiqueta se guarda con el nombre USDA tal cual, lo de Claude con "(estimado por código de barras)". Las estimaciones quedan en `nutricion_codigo_ia_cache` por código (tope 60) para no volver a pagar al escanear lo mismo.
-- Funciona sin conexión con `sw.js` (primero lo guardado, después actualiza en segundo plano: una versión nueva se ve al abrir la app por segunda vez). Subir `CACHE_NAME` si cambia la lista de archivos.
+- Funciona sin conexión con `sw.js`: la página va **primero a la red** (con 3 s de tope, si no usa la copia guardada), así una versión nueva se ve al abrir la app; las tablas de alimentos van primero a lo guardado y se refrescan en segundo plano. Subir `CACHE_NAME` si cambia la lista de archivos o la lógica del service worker.
 - No tiene número de versión visible todavía. Si se agrega, mismo formato que Kayak/Correr.
 
 ## Quién y cómo trabajamos
