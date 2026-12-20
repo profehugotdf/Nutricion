@@ -1496,9 +1496,16 @@ function guardarPasosHoy(valor){
 function calcularPasosSesionesHoy(){
   const registro = leerJSON('entrenamiento_forma_registro', []);
   const hoy = hoyISO();
-  return registro
+  const deRegistro = (Array.isArray(registro) ? registro : [])
     .filter(r => r.fecha === hoy)
     .reduce((acc, r) => acc + (r.pasos || 0), 0);
+  // Rumbo no graba pasos: se estiman por la distancia (salvo que la salida ya traiga pasos en el registro)
+  const conPasos = new Set((Array.isArray(registro) ? registro : []).filter(r => r.fecha === hoy && r.pasos > 0).map(r => r.id));
+  const rumbo = leerJSON('rumbo_sesiones', []);
+  const deRumbo = (Array.isArray(rumbo) ? rumbo : [])
+    .filter(s => !s.dup && fechaLocalDeSesionCruda(s) === hoy && !conPasos.has(s.id))
+    .reduce((acc, s) => acc + pasosEstimadosRumbo(s), 0);
+  return deRegistro + deRumbo;
 }
 
 function calcularKcalPorPasos(pasosTotales){
@@ -1548,7 +1555,8 @@ const CLAVES_SESIONES_CRUDAS = {
   correr: 'correr_sesiones',
   bici: 'bici_sesiones',
   kayak: 'kayak_sesiones',
-  fuerza: 'fuerza_sesiones'
+  fuerza: 'fuerza_sesiones',
+  rumbo: 'rumbo_sesiones'   // salidas grabadas con Rumbo (GPS); el deporte va en s.deporte
 };
 
 const SOLO_FECHA = /^\d{4}-\d{2}-\d{2}$/;
@@ -1591,6 +1599,38 @@ function metFuerzaPorRpe(rpe){
 function calcularKcalFuerzaSinPulso(sesion, duracionMin, peso){
   if(!duracionMin || !peso) return null;
   return Math.round(metFuerzaPorRpe(sesion.rpeSesion) * 3.5 * peso / 200 * duracionMin);
+}
+
+// Rumbo sin pulso (Hugo, 20-dic: "Se envió una actividad desde Rumbo a Mi plan, pero no aparece como consumo calórico en
+// Nutrición"). Rumbo graba con el GPS del teléfono y muchas veces sin banda, así que se estima con lo que sí trae:
+//   carrera:  ~1 kcal por kg y por km (ACSM, costo neto de correr), caminata: ~0,5 kcal/kg/km;
+//             + subida: peso × desnivel × 9,81 / (4184 × 0,25) (eficiencia muscular ~25 %).
+//   bici:     con potencia (real o estimada por Rumbo), kcal ≈ kJ de trabajo (eficiencia bruta ~24 %).
+//   el resto (kayak, natación, bici sin potencia): MET netos (Compendio de Actividades Físicas) × 3,5 × kg / 200 × min.
+// Es una estimación: con pulso se usa Keytel, como en las demás apps.
+const MET_NETO_RUMBO = { kayak: 4, natacion: 5, bici: 5, carrera: 7, caminata: 2.5 };
+function calcularKcalRumboSinPulso(s, peso){
+  if(!peso) return null;
+  const min = (s.duracionSeg || 0) / 60;
+  const km = (s.distanciaM || 0) / 1000;
+  const subida = (s.desnivelM > 0) ? peso * s.desnivelM * 9.81 / (4184 * 0.25) : 0;
+  if((s.deporte === 'carrera' || s.deporte === 'caminata') && km > 0){
+    return Math.round((s.deporte === 'carrera' ? 1 : 0.5) * peso * km + subida);
+  }
+  if(s.deporte === 'bici' && s.potenciaW > 0){
+    const seg = s.segMov || s.duracionSeg || 0;
+    if(seg > 0) return Math.round(s.potenciaW * seg / 1000);
+  }
+  const met = MET_NETO_RUMBO[s.deporte];
+  if(!met || !(min > 0)) return null;
+  return Math.round(met * 3.5 * peso / 200 * min);
+}
+// Pasos de una salida de Rumbo (no los graba): distancia / largo de paso típico, para no contarlos dos veces con los pasos del día.
+function pasosEstimadosRumbo(s){
+  if(!(s.distanciaM > 0)) return 0;
+  if(s.deporte === 'caminata') return Math.round(s.distanciaM / 0.75);
+  if(s.deporte === 'carrera') return Math.round(s.distanciaM / 1.1);
+  return 0;
 }
 
 function calcularKcalKeytel(pulso, duracionMin, peso, edad, sexo){
@@ -1642,6 +1682,7 @@ function calcularGastoHoyDetallado(){
   const avisos = {};
   const idsYaContados = new Set();
   const estimadasPorRpe = new Set();   // deportes con kcal estimadas sin pulso (MET por RPE)
+  const estimadasSinPulso = new Set(); // salidas de Rumbo sin pulso (por distancia, potencia o duración)
 
   const regHoy = Array.isArray(registroCompartido) ? registroCompartido.filter(r => r.fecha === hoy) : [];
 
@@ -1653,12 +1694,14 @@ function calcularGastoHoyDetallado(){
       if(r.id) idsYaContados.add(r.id);
     });
 
-  Object.entries(CLAVES_SESIONES_CRUDAS).forEach(([deporte, clave]) => {
+  Object.entries(CLAVES_SESIONES_CRUDAS).forEach(([app, clave]) => {
     const sesiones = leerJSON(clave, []);
     if(!Array.isArray(sesiones)) return;
     sesiones.forEach(s => {
       if(fechaLocalDeSesionCruda(s) !== hoy) return;
       if(s.id && idsYaContados.has(s.id)) return;
+      if(app === 'rumbo' && s.dup) return;   // la misma salida la grabó Correr/Kayak/Bici: cuenta la de esa app
+      const deporte = app === 'rumbo' ? (s.deporte || 'otro') : app;
 
       const { pulso, duracionMin } = extraerPulsoYDuracion(s);
       let kcal = null;
@@ -1672,6 +1715,10 @@ function calcularGastoHoyDetallado(){
           kcal = calcularKcalFuerzaSinPulso(s, duracionMin, perfil.pesoKg);
           if(kcal) estimadasPorRpe.add(deporte);
         }
+        if(!kcal && app === 'rumbo' && !pulso){
+          kcal = calcularKcalRumboSinPulso(s, perfil.pesoKg);
+          if(kcal) estimadasSinPulso.add(deporte);
+        }
       }
 
       if(kcal){
@@ -1679,7 +1726,7 @@ function calcularGastoHoyDetallado(){
         if(s.id) idsYaContados.add(s.id);
       }else{
         const faltan = [];
-        if(!pulso && deporte !== 'fuerza') faltan.push('pulso');
+        if(!pulso && deporte !== 'fuerza' && app !== 'rumbo') faltan.push('pulso');
         if(!duracionMin) faltan.push('duración');
         if(!perfil.pesoKg) faltan.push('peso');
         if(!perfil.edad) faltan.push('edad');
@@ -1698,7 +1745,7 @@ function calcularGastoHoyDetallado(){
     }
   });
 
-  return { porDeporte, avisos, estimadasPorRpe };
+  return { porDeporte, avisos, estimadasPorRpe, estimadasSinPulso };
 }
 
 function calcularGastoHoyPorDeporte(){
@@ -1738,7 +1785,7 @@ function renderizarDiagnosticoSesiones(){
       const e = extraerPulsoYDuracion(x);
       const dur = e.duracionMin ? `${e.duracionMin.toFixed(1)} min (de ${e.campoDuracion}=${x[e.campoDuracion]})` : 'no encontrada';
       const propias = (typeof x.calorias === 'number' && x.calorias > 0) ? ` · calorías propias ${x.calorias}` : '';
-      L.push(`  hoy → duración ${dur} · pulso ${e.pulso ?? 'no encontrado'}${propias}`);
+      L.push(`  hoy → ${x.deporte ? x.deporte + (x.dup ? ' (ya la grabó ' + x.dup + ', no se cuenta)' : '') + (x.distanciaM ? ' · ' + (x.distanciaM/1000).toFixed(2) + ' km' : '') + ' · ' : ''}duración ${dur} · pulso ${e.pulso ?? 'no encontrado'}${propias}`);
     });
   });
   document.getElementById('diagnosticoSesiones').textContent = L.join('\n');
@@ -1824,9 +1871,10 @@ function renderizarTodo(){
   }
   document.getElementById('totalGasto').textContent = `${gastoEntrenamiento} kcal`;
   const gastoDet = calcularGastoHoyDetallado();
-  const ICONOS_DEPORTE = { correr:'🏃', bici:'🚴', kayak:'🚣', fuerza:'🏋️' };
+  const ICONOS_DEPORTE = { correr:'🏃', carrera:'🏃', caminata:'🚶', bici:'🚴', kayak:'🚣', natacion:'🏊', fuerza:'🏋️' };
   const partesDesglose = Object.keys(gastoDet.porDeporte)
-    .map(d => `${ICONOS_DEPORTE[d] || ''} ${d}: ${gastoDet.porDeporte[d]}kcal` + (gastoDet.estimadasPorRpe && gastoDet.estimadasPorRpe.has(d) ? ' (est. por RPE, sin pulso)' : ''));
+    .map(d => `${ICONOS_DEPORTE[d] || ''} ${d}: ${gastoDet.porDeporte[d]}kcal` + (gastoDet.estimadasPorRpe && gastoDet.estimadasPorRpe.has(d) ? ' (est. por RPE, sin pulso)' : '')
+      + (gastoDet.estimadasSinPulso && gastoDet.estimadasSinPulso.has(d) ? ' (est. sin pulso, de Rumbo)' : ''));
   Object.keys(gastoDet.avisos)
     .forEach(d => partesDesglose.push(`⚠ ${ICONOS_DEPORTE[d] || ''} ${d}: sin kcal (` + (gastoDet.avisos[d][0] === '__noEncontrada'
       ? 'está en el registro de entrenamientos, pero no encontré la sesión con su pulso y duración'
