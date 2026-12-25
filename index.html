@@ -155,7 +155,7 @@
     <pre id="diagnosticoSesiones" style="font-size:.68rem; white-space:pre-wrap; background:#F0EADA; color:var(--tinta); border-radius:8px; padding:8px; margin-top:6px;"></pre>
   </details>
   <div class="fila">
-    <span class="etiqueta">Pasos de hoy</span>
+    <span class="etiqueta">Pasos de <select id="selDiaPasos" onchange="renderizarTodo()" style="padding:3px 4px; border:1px solid var(--borde); border-radius:6px; background:#fff; font-size:.85rem;"></select></span>
     <input type="number" id="inputPasosHoy" placeholder="Ej: 8000" style="width:100px; text-align:right; padding:4px 8px; border:1px solid var(--borde); border-radius:6px; background:#fff;" onchange="guardarPasosHoy(this.value)">
   </div>
   <div class="fila">
@@ -163,6 +163,7 @@
     <span class="num" id="totalPasosKcal" style="font-size:1rem;">0 kcal</span>
   </div>
   <p class="detalle" id="detallePasosDescontados" style="text-align:right; margin-top:-6px;"></p>
+  <p class="detalle" id="detallePasosMinimos" style="text-align:right; margin-top:-2px;"></p>
   <div class="fila">
     <span class="etiqueta">Efecto térmico de los alimentos</span>
     <span class="num" id="totalTEF" style="font-size:1rem;">0 kcal</span>
@@ -1485,11 +1486,32 @@ function obtenerPasosHoy(){
   return registro[hoyISO()] || 0;
 }
 
+// El selector "Pasos de ..." permite cargar un día anterior (hoy y los 6 anteriores). El gasto de arriba sigue siendo el de hoy.
+function diaPasosElegido(){
+  const sel = document.getElementById('selDiaPasos');
+  return (sel && sel.value) || hoyISO();
+}
+function armarSelectorDiaPasos(){
+  const sel = document.getElementById('selDiaPasos');
+  if(!sel) return;
+  const hoy = hoyISO();
+  let elegido = sel.value && sel.value <= hoy ? sel.value : hoy;
+  const opciones = [];
+  for(let i = 0; i < 7; i++){
+    const d = new Date(); d.setDate(d.getDate() - i);
+    const f = d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+    opciones.push(`<option value="${f}">${i === 0 ? 'hoy' : f.slice(8,10)+'/'+f.slice(5,7)}</option>`);
+  }
+  sel.innerHTML = opciones.join('');
+  if(!Array.from(sel.options).some(o => o.value === elegido)) elegido = hoy;
+  sel.value = elegido;
+}
 function guardarPasosHoy(valor){
   const pasos = parseInt(valor) || 0;
   const registro = leerJSON(CLAVE_PASOS_DIARIOS, {});
-  registro[hoyISO()] = pasos;
-  escribirJSON(CLAVE_PASOS_DIARIOS, registro);
+  const dia = diaPasosElegido();
+  if(pasos > 0) registro[dia] = pasos; else delete registro[dia];
+  escribirJSON(CLAVE_PASOS_DIARIOS, registro); // si falla avisa en pantalla; el número queda en el campo
   renderizarTodo();
 }
 
@@ -1515,6 +1537,68 @@ function calcularKcalPorPasos(pasosTotales){
   const pasosNetos = Math.max(0, pasosTotales - pasosSesiones);
   // Fórmula de caminata normal (no de entrenamiento) — ~0.0007 kcal/paso/kg
   return Math.round(pasosNetos * peso * 0.0007);
+}
+
+// ===== INICIO PASOS PURO =====
+// Copia idéntica de la de Mi plan (tests/pasos.js allá). Pasos mínimos para el objetivo de peso (Hugo, 25-dic: "estimar la cantidad mínima de pasos para bajar de peso").
+// Dato único: nutricion_pasos_diarios {fecha: pasos}. Para los pasos de más se usa el costo NETO de caminar (≈0,5 kcal por kg y por km,
+// unos 1.250 pasos): lo que se suma por encima del gasto en reposo. Nutrición cuenta 0,0007 (bruto, reemplaza al factor de actividad)
+// y por eso es más generosa al sumar pasos; para un mínimo conviene el neto, que da más pasos.
+// Con lo que comiste y gastaste de verdad (balance = gasto − consumo, de nutricion_resumen_diario) se ve cuánto déficit
+// falta y cuántos pasos más cuesta cerrarlo. Es una estimación: la regla de 7.700 kcal por kg sobreestima y el cuerpo compensa.
+const PASOS_KCAL_POR_KG = 0.0004;
+const PASOS_MIN_CONSUMO = 800;   // un día con menos kcal cargadas se toma como "no cargué la comida" y no cuenta
+const PASOS_MIN_DIAS = 4;        // de los 7 días anteriores a hoy
+function pasosDeficitObjetivo(objetivo) {
+  const r = objetivo && Number(objetivo.ritmoSemanal);
+  return r > 0 ? Math.round(r * 7700 / 7) : null;
+}
+function pasosMinimos(resumen, pasosDiarios, deficitObjetivo, pesoKg, hoy) {
+  const sumar = (iso, n) => { const d = new Date(iso + 'T00:00:00'); d.setDate(d.getDate() + n); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+  if (!(deficitObjetivo > 0)) return { estado: 'sinObjetivo' };
+  if (!(pesoKg > 0)) return { estado: 'sinPeso' };
+  resumen = resumen && !Array.isArray(resumen) ? resumen : {};
+  pasosDiarios = pasosDiarios && typeof pasosDiarios === 'object' ? pasosDiarios : {};
+  const dias = [];
+  for (let i = 1; i <= 7; i++) {
+    const f = sumar(hoy, -i), r = resumen[f];
+    if (r && Number.isFinite(r.balance) && Number.isFinite(r.consumido) && r.consumido >= PASOS_MIN_CONSUMO) {
+      const p = Number(pasosDiarios[f]);
+      dias.push({ fecha: f, balance: r.balance, pasos: Number.isFinite(p) && p > 0 ? p : 0, conPasos: Number.isFinite(p) && p > 0 });
+    }
+  }
+  if (dias.length < PASOS_MIN_DIAS) return { estado: 'pocos', nDias: dias.length, hacen: PASOS_MIN_DIAS };
+  const prom = (k) => dias.reduce((a, d) => a + d[k], 0) / dias.length;
+  const balanceProm = prom('balance'), pasosProm = prom('pasos');
+  const kcalPorPaso = pesoKg * PASOS_KCAL_POR_KG;
+  const falta = deficitObjetivo - balanceProm;           // kcal por día que todavía faltan para el déficit buscado
+  const extra = falta / kcalPorPaso;                     // pasos de más (negativo: sobran)
+  const minimo = Math.max(0, Math.round((pasosProm + extra) / 100) * 100);
+  return {
+    estado: 'ok', nDias: dias.length, diasConPasos: dias.filter((d) => d.conPasos).length,
+    balanceProm: Math.round(balanceProm), pasosProm: Math.round(pasosProm), deficitObjetivo,
+    falta: Math.round(falta), extra: Math.round(extra), minimo, kcalPorPaso,
+    cumple: falta <= 0, alto: minimo > 20000,
+  };
+}
+// ===== FIN PASOS PURO =====
+
+function renderizarPasosMinimos(){
+  const el = document.getElementById('detallePasosMinimos');
+  if(!el) return;
+  try{
+    const plan = calcularDeficitDiarioObjetivo();
+    if(!plan || plan.completado){ el.textContent = ''; return; }
+    const r = pasosMinimos(leerJSON(CLAVE_RESUMEN_COMPARTIDO, {}), leerJSON(CLAVE_PASOS_DIARIOS, {}), plan.deficitDiario, obtenerPerfilEfectivo().pesoKg, hoyISO());
+    if(r.estado === 'pocos') el.textContent = `Pasos mínimos para tu objetivo: faltan días con la comida cargada (${r.nDias} de ${r.hacen} necesarios en la última semana)`;
+    else if(r.estado === 'ok') el.textContent = `Pasos mínimos para tu objetivo: ${r.minimo.toLocaleString('es-AR')} por día` +
+      (r.cumple ? ' (con lo que venís comiendo y gastando ya alcanzás el déficit)' : ` (te faltan ${r.falta} kcal por día; promedio de ${r.nDias} días)`) +
+      (r.diasConPasos < r.nDias ? ` · solo ${r.diasConPasos} de ${r.nDias} días tienen pasos cargados` : '');
+    else el.textContent = '';
+  }catch(e){
+    el.textContent = '';
+    console.error('pasos mínimos', e);
+  }
 }
 
 // ---------- Gasto basal (TMB) — Mifflin-St Jeor ----------
@@ -1881,7 +1965,9 @@ function renderizarTodo(){
       : 'falta ' + gastoDet.avisos[d].join(', ')) + ')'));
   const desglose = partesDesglose.join(' · ');
   document.getElementById('detalleGastoPorDeporte').textContent = desglose;
-  document.getElementById('inputPasosHoy').value = pasosHoy || '';
+  armarSelectorDiaPasos();
+  const pasosElegido = leerJSON(CLAVE_PASOS_DIARIOS, {})[diaPasosElegido()];
+  document.getElementById('inputPasosHoy').value = pasosElegido || '';
   document.getElementById('totalPasosKcal').textContent = `${kcalPasos} kcal`;
   document.getElementById('totalTEF').textContent = `${tef.kcal} kcal`;
   document.getElementById('detalleTEF').textContent = tef.itemsTotal === 0 ? '' :
@@ -1890,6 +1976,7 @@ function renderizarTodo(){
   const pasosSesiones = calcularPasosSesionesHoy();
   document.getElementById('detallePasosDescontados').textContent =
     pasosSesiones > 0 ? `(${pasosSesiones} pasos de sesiones de hoy ya contados aparte, restados del total)` : '';
+  renderizarPasosMinimos();
   const elBalance = document.getElementById('balance');
   elBalance.textContent = `${balance >= 0 ? '+' : ''}${balance} kcal`;
   elBalance.className = 'num ' + (balance >= 0 ? 'balance-pos' : 'balance-neg');
